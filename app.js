@@ -163,19 +163,24 @@ function toggleStar(ch) {
 }
 
 // ==================================================================
-// 朗读：系统语音(Web Speech API)优先 → 在线音频兜底
-//   原因：国产浏览器 / 部分安卓机没装中文语音包，
-//        speechSynthesis 会以 synthesis-failed 静默失败（无声音）。
+// 朗读：系统语音(Web Speech API) → 在线 mp3 多源兜底
+//   国产浏览器 / 学习机 WebView 常缺中文语音包，speechSynthesis 会静默失败；
+//   因此朗读按钮不依赖该 API 是否存在，任何浏览器都显示，失败即自动走在线 mp3。
+//   课文「听课文」与段落 🔊 走站内预生成 mp3，不受此限制。
 // ==================================================================
 const SPEECH_OK = typeof window !== 'undefined'
   && 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
 
-// 在线 TTS（百度翻译发音接口，支持长文本；无需 key）
-const TTS_BASE = 'https://fanyi.baidu.com/gettts';
-function ttsUrl(text, rate) {
-  // rate 0.6~0.9 → spd 2~4（百度 spd 取值 1~5，越大越快）
+// 在线 TTS：两个来源互为备份，任一被网络或学习机域名白名单拦截时自动切换。
+// 注意：不要给 <audio> 设置 crossOrigin。普通媒体元素跨域播放本不需要 CORS，
+// 设了反而强制要求服务端返回 Access-Control-Allow-Origin（这两个接口都没有）。
+function ttsSources(text, rate) {
   const spd = Math.max(1, Math.min(5, Math.round((rate || 0.85) * 5)));
-  return `${TTS_BASE}?lan=zh&text=${encodeURIComponent(text)}&spd=${spd}&source=web`;
+  const t = encodeURIComponent(text);
+  const youdao = `https://dict.youdao.com/dictvoice?audio=${t}&le=zh`;
+  const baidu = `https://fanyi.baidu.com/gettts?lan=zh&text=${t}&spd=${spd}&source=web`;
+  // 长文本（依次朗读等）百度更稳；短字词有道响应更快
+  return text.length > 24 ? [baidu, youdao] : [youdao, baidu];
 }
 
 let _voice = null;
@@ -211,31 +216,45 @@ function stopSpeak() {
   }
 }
 
-/** 在线音频兜底播放 */
+/** 在线音频兜底：按顺序尝试多个 TTS 源，任一失败自动换下一个 */
 function speakOnline(text, rate) {
   stopSpeak();
   const token = ++_fallToken;
-  try {
-    const a = new Audio(ttsUrl(text, rate));
-    a.crossOrigin = 'anonymous';
+  const urls = ttsSources(text, rate);
+  let idx = 0;
+  const tryNext = () => {
+    if (token !== _fallToken) return;          // 已被新的朗读作废
+    if (idx >= urls.length) {
+      toast('朗读加载失败，请检查网络后重试');
+      return;
+    }
+    const a = new Audio(urls[idx++]);
+    // 不设 crossOrigin：跨域音频作为媒体元素可直接播放，无需服务端 CORS 头
     a.onended = () => { if (_audio === a) _audio = null; };
-    a.onerror = () => {
-      if (_audio === a) _audio = null;
-      if (token === _fallToken) toast('朗读加载失败，请检查网络');
-    };
+    a.onerror = () => { if (_audio === a) _audio = null; tryNext(); };
     _audio = a;
-    const p = a.play();
-    if (p && p.catch) p.catch(() => {
-      if (token === _fallToken) toast('请先点击页面任意处再试');
-    });
-    return true;
-  } catch (e) { toast('朗读失败'); return false; }
+    try {
+      const p = a.play();
+      if (p && p.catch) p.catch(() => {
+        if (_audio === a) _audio = null;
+        tryNext();
+      });
+    } catch (e) { if (_audio === a) _audio = null; tryNext(); }
+  };
+  tryNext();
+  return true;
 }
 
-/** 用系统语音播一次；播不出来时调用 fallback（只触发一次） */
+/** 用系统语音播一次；引擎缺失/静默失败时调用 fallback（只触发一次） */
 function speakLocal(t, r, onFail) {
   let fired = false;
-  const once = () => { if (!fired) { fired = true; onFail(); } };
+  let timer = null;
+  const once = () => {
+    if (fired) return;
+    fired = true;
+    if (timer) clearTimeout(timer);
+    onFail();
+  };
   try {
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(t);
@@ -243,11 +262,11 @@ function speakLocal(t, r, onFail) {
     if (_voice) u.voice = _voice;
     u.rate = r; u.pitch = 1;
     u.onerror = once;
-    u.onstart = () => { fired = true; };   // 成功出声就不再兜底
-    // 600ms 内仍未开始播放 → 判定引擎缺失
-    setTimeout(() => {
-      if (!fired && !speechSynthesis.speaking && !speechSynthesis.pending) once();
-    }, 600);
+    u.onstart = () => { fired = true; if (timer) clearTimeout(timer); };
+    // 部分浏览器 speak() 后既不 onstart 也不 onerror，且 speaking/pending
+    // 状态不可信 —— 统一用超时兜底，避免「按钮亮了但完全没声音」。
+    // 即使误判，speakOnline 会先 cancel 本地语音，不会两个声音重叠。
+    timer = setTimeout(once, 1000);
     speechSynthesis.speak(u);
   } catch (e) { once(); }
 }
@@ -645,7 +664,6 @@ function bindStarsEvents() {
 
   $('#starsPlayAll').addEventListener('click', () => {
     if (!state.stars.length) { toast('生字本是空的'); return; }
-    if (!SPEECH_OK) { toast('当前浏览器不支持朗读'); return; }
     speak(state.stars.join('、'), 0.7);
   });
 }
@@ -901,7 +919,7 @@ function renderLesson(L) {
 
   // 标题朗读按钮
   const tb = $('#speakTitleBtn');
-  tb.hidden = !SPEECH_OK;
+  tb.hidden = false;
   tb.dataset.speak = L.title;
 
   // 学习状态按钮高亮
@@ -1367,7 +1385,7 @@ function renderCharCards(chars) {
           `<span class="cc-word" data-word="${esc(w)}">${esc(w)}</span>`).join('')}</div>`
       : '';
     return `<div class="char-card${hasAnim ? '' : ' no-anim'}" data-char="${esc(ch)}">
-      ${SPEECH_OK ? `<button class="char-speak" data-speak="${esc(ch)}" title="朗读">🔊</button>` : ''}
+      <button class="char-speak" data-speak="${esc(ch)}" title="朗读">🔊</button>
       <button class="char-star${isStarred(ch) ? ' on' : ''}" data-star="${esc(ch)}" title="收藏到我的生字本">⭐</button>
       <div class="cc-pinyin">${esc(py)}</div>
       <div class="cc-char">${esc(ch)}</div>
@@ -1409,7 +1427,7 @@ function bindStarCards() {
 function renderCharTabs() {
   const L = state.lesson;
   let playBtn = '';
-  if (SPEECH_OK && L) {
+  if (L) {
     const list = state.charTab === 'one' ? (L.classOne || [])
                : state.charTab === 'two' ? (L.classTwo || [])
                : (L.wordsOne || []).concat(L.wordsTwo || []);
@@ -1499,7 +1517,7 @@ async function openStroke(ch) {
     sw.hidden = false;
     sw.innerHTML = `<span class="sw-label">组词</span>` + ws.map(w =>
       `<span class="sw-item" data-word="${esc(w)}">${esc(w)}</span>`).join('') +
-      (SPEECH_OK ? `<button class="sw-speak" data-speak="${esc(ws.join('、'))}" data-rate="0.8" title="朗读组词">🔊</button>` : '');
+      `<button class="sw-speak" data-speak="${esc(ws.join('、'))}" data-rate="0.8" title="朗读组词">🔊</button>`;
     $$('#strokeWords .sw-item').forEach(el => {
       el.addEventListener('click', () => speak(el.dataset.word, 0.8));
     });
