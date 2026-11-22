@@ -116,7 +116,7 @@ body { padding-bottom: 40px; }
 .search-box input {
   width: 100%; padding: 12px 40px 12px 16px;
   border: 1.5px solid var(--line); border-radius: 12px;
-  background: var(--card); font-size: 15px; color: var(--text);
+  background: var(--card); font-size: 16px; color: var(--text);
   outline: none; transition: border-color .15s;
 }
 .search-box input:focus { border-color: var(--primary); }
@@ -755,3 +755,166 @@ body { padding-bottom: 40px; }
 /* 我爱阅读 */
 .yd-para { margin: 6px 0; text-indent: 2em; line-height: 2; }
 .yd-para.yd-art-title { text-indent: 0; text-align: center; font-weight: 700; font-size: 16px; margin-bottom: 8px; }
+
+/* ================================================================== */
+/* 平板 / 学习机大屏适配（>= 700px）                                  */
+/* 目标设备：科大讯飞 T30 Pro 14.7 英寸 3024x2016（3:2），横竖屏均覆盖 */
+/* 原则：只在大屏生效，手机端原有样式完全不变                          */
+/* ================================================================== */
+@media (min-width: 700px) {
+  html, body { font-size: 17px; }
+  body { padding-bottom: 56px; }
+
+  /* 顶部栏：加高 + 触控目标放大到 44px */
+  .topbar { height: 62px; padding: 0 22px; gap: 10px; }
+  .app-title { font-size: 20px; }
+  .back-btn, .setup-btn {
+    width: 44px; height: 44px; flex: 0 0 44px;
+    font-size: 22px; border-radius: 12px;
+  }
+  .back-btn { font-size: 30px; }
+
+  /* 主内容加宽，减少两侧空白 */
+  .page { max-width: 1000px; padding: 22px 26px; }
+
+  /* ---- 设置页 ---- */
+  .setup-card { max-width: 760px; padding: 30px 34px; }
+  .setup-h2 { font-size: 23px; margin-bottom: 24px; }
+  .field { margin-bottom: 26px; }
+  .field > label { font-size: 15px; margin-bottom: 12px; }
+  .chips { gap: 12px; }
+  .chip { font-size: 16px; padding: 11px 22px; }
+  .primary-btn { font-size: 18px; padding: 16px; border-radius: 14px; }
+  .secondary-btn { font-size: 16px; padding: 14px; border-radius: 14px; }
+  .hint, .field-note, .setup-warn { font-size: 13.5px; }
+
+  /* ---- 首页 ---- */
+  .current-book { font-size: 16px; padding: 16px 20px; }
+  .current-book .book-sub { font-size: 14px; }
+  .progress-card { padding: 16px 20px; }
+  .progress-label, .progress-num { font-size: 16px; }
+  .progress-legend { font-size: 13.5px; }
+  .quick-btn { font-size: 15px; padding: 15px; }
+  .search-box { margin-bottom: 20px; }
+  .search-box input { font-size: 17px; padding: 15px 50px 15px 20px; }
+  .clear-btn { width: 34px; height: 34px; font-size: 20px; right: 14px; }
+  .section-label { font-size: 14px; }
+
+  /* 课文目录：两列卡片；单元标题与加载态独占整行 */
+  .lesson-list {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px; align-items: start;
+  }
+  .lesson-list > .section-label,
+  .lesson-list > .loading { grid-column: 1 / -1; }
+  .lesson-item { min-height: 66px; padding: 18px 20px; gap: 14px; }
+  .lesson-item .li-title { font-size: 18px; }
+  .lesson-item .li-unit,
+  .lesson-item .li-badge, .li-status { font-size: 12.5px; }
+
+  /* ---- 课文讲解 ---- */
+  .lesson-head { padding: 24px 26px; }
+  .lesson-title-row h2 { font-size: 27px; }
+  .tag { font-size: 13px; }
+  .lesson-meta { font-size: 14.5px; margin-top: 9px; }
+  .speak-btn { width: 40px; height: 40px; font-size: 18px; }
+  .speak-inline { font-size: 15px; }
+  .status-row { gap: 10px; margin-top: 14px; }
+  .status-hint { font-size: 13.5px; }
+  .status-btn { padding: 8px 18px; font-size: 14px; }
+  .stroke-entry { padding: 15px; font-size: 17px; margin-top: 18px; }
+  .block { padding: 22px 26px; margin-bottom: 14px; }
+  .block h3 { font-size: 18px; margin-bottom: 16px; }
+  .block.empty { font-size: 15px; }
+  .poem p { font-size: 21px; line-height: 2.2; letter-spacing: 2px; margin-bottom: 12px; }
+  .poem.center p { letter-spacing: 4px; }
+  .poem.with-py p { line-height: 3.1; }
+  .py-ruby { font-size: 21px; }
+  .py-ruby .py-rt { font-size: 13px; }
+  .audio-btn { font-size: 15px; padding: 6px 16px; border-radius: 16px; }
+  .py-toggle { gap: 10px; margin-bottom: 14px; }
+  .py-switch { font-size: 14px; padding: 6px 16px; }
+  .py-hint { font-size: 13px; }
+  .seg { padding: 16px 0; }
+  .seg-text { font-size: 17px; }
+  .seg-note, .sent-a { font-size: 16px; }
+  .sent-q { font-size: 16px; }
+  .skill-tag { font-size: 15px; padding: 7px 14px; }
+  .task-list li { font-size: 16px; }
+  .yd-body { font-size: 17px; }
+  .yd-h3 { font-size: 17px; }
+  .yd-line { margin: 7px 0; }
+  .yd-tip { font-size: 15px; }
+  .yd-poem-title { font-size: 20px; }
+  .yd-poem-author { font-size: 15px; }
+  .yd-poem-line { font-size: 19px; }
+  .yd-para { font-size: 17px; }
+  .yd-char { width: 36px; height: 36px; font-size: 19px; }
+
+  /* ---- 生字词 ---- */
+  .tabs { padding: 8px; gap: 10px; margin-bottom: 18px; }
+  .tab { font-size: 16px; padding: 12px 16px; }
+  .tab-play { font-size: 14px; padding: 8px 16px; }
+  .char-grid, .chars-grid {
+    grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 14px;
+  }
+  .char-grid > .section-label { grid-column: 1 / -1; }
+  .char-card { padding: 14px 10px; border-radius: 14px; }
+  .char-card .cc-pinyin { font-size: 14px; height: 22px; }
+  .char-card .cc-char { font-size: 46px; }
+  .char-card .cc-info,
+  .char-card .cc-word { font-size: 12.5px; }
+  .char-card .cc-initial { font-size: 12px; }
+  .char-card .cc-play { font-size: 13px; }
+  .char-speak { font-size: 16px; padding: 5px; }
+  .char-star { font-size: 18px; padding: 5px 7px; }
+  .word-item { padding: 16px 20px; }
+  .word-item .wi-text { font-size: 18px; }
+  .word-item .wi-py { font-size: 14px; }
+  .stars-head h2 { font-size: 21px; }
+  .stars-sub, .stars-empty { font-size: 15px; }
+  .stars-toolbar { gap: 12px; }
+
+  /* ---- 笔顺弹层：底部抽屉改为居中卡片 ---- */
+  .modal { align-items: center; }
+  .modal-panel {
+    max-width: 620px; border-radius: 22px;
+    padding: 28px 30px 30px; max-height: 90vh;
+    animation: popIn .2s ease-out;
+  }
+  @keyframes popIn { from { transform: scale(.96); opacity: .5; } to { transform: none; opacity: 1; } }
+  .modal-close { width: 38px; height: 38px; font-size: 22px; top: 16px; right: 16px; }
+  .stroke-char-name { font-size: 30px; }
+  .stroke-meta { font-size: 15px; margin: 8px 0 18px; }
+  .stroke-meta .m-pinyin { font-size: 18px; }
+  .stroke-meta .m-item { font-size: 14px; padding: 3px 12px; }
+  .stroke-words { gap: 8px; margin-bottom: 18px; }
+  .stroke-words .sw-label { font-size: 14px; }
+  .stroke-words .sw-item,
+  .stroke-words .sw-speak { font-size: 15px; padding: 5px 12px; }
+  .tian-grid { width: 280px; height: 280px; margin-bottom: 22px; }
+  .stroke-actions { gap: 12px; margin-bottom: 18px; }
+  .act-btn { font-size: 15px; padding: 11px 20px; border-radius: 12px; }
+  .speed-row { font-size: 15px; margin-bottom: 20px; }
+  .stroke-chip { width: 38px; height: 38px; font-size: 14px; }
+  .stroke-list-label { font-size: 14px; }
+
+  /* ---- 通用 ---- */
+  .toast { font-size: 15px; padding: 12px 24px; }
+  .loading { font-size: 16px; }
+}
+
+/* 超宽屏 / 学习机横屏（>= 1200 CSS px）：三列目录 + 更大正文 */
+@media (min-width: 1200px) {
+  html, body { font-size: 18px; }
+  .page { max-width: 1180px; padding: 26px 34px; }
+  .lesson-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .char-grid, .chars-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+  .poem p { font-size: 23px; }
+  .py-ruby { font-size: 23px; }
+  .py-ruby .py-rt { font-size: 14px; }
+  .block { padding: 26px 32px; }
+  .lesson-head { padding: 28px 32px; }
+  .tian-grid { width: 320px; height: 320px; }
+  .modal-panel { max-width: 680px; }
+}

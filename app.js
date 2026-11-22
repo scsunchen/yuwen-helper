@@ -1535,9 +1535,12 @@ async function openStroke(ch) {
 
 function rebuildWriter(ch, info) {
   $('#writerTarget').innerHTML = '';
+  // 田字格尺寸随容器自适应：手机 200px，平板/学习机大屏 280~320px
+  const box = $('#writerTarget');
+  const size = Math.round(box.clientWidth || box.getBoundingClientRect().width) || 200;
   const charData = { strokes: info.st, medians: info.md || [], radStrokes: info.rs || [] };
   state.writer = HanziWriter.create('writerTarget', ch, {
-    width: 200, height: 200, padding: 4,
+    width: size, height: size, padding: Math.max(4, Math.round(size * 0.02)),
     strokeColor: '#22262b',
     radicalColor: '#d94f4f',
     highlightColor: '#3a7bd5',
