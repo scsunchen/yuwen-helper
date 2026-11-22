@@ -253,12 +253,20 @@ function playTtsFiles(urls, token, fallback) {
     if (i >= urls.length) { _audio = null; return; }
     const a = new Audio(urls[i++]);
     _audio = a;
+    // 只有「本次朗读仍有效、且失败的是当前这条」才回退在线。
+    // 被新朗读打断时 pause 会让 play() 的 Promise reject，此时不能误触发兜底，
+    // 否则兜底里的 stopSpeak 会反过来打断新的朗读，形成连锁失败。
+    const fail = () => {
+      if (token !== _fallToken || _audio !== a) return;
+      _audio = null;
+      fallback();
+    };
     a.onended = next;
-    a.onerror = () => { if (_audio === a) _audio = null; fallback(); };
+    a.onerror = fail;
     try {
       const p = a.play();
-      if (p && p.catch) p.catch(() => { if (_audio === a) _audio = null; fallback(); });
-    } catch (e) { if (_audio === a) _audio = null; fallback(); }
+      if (p && p.catch) p.catch(fail);
+    } catch (e) { fail(); }
   };
   next();
 }
@@ -338,13 +346,14 @@ async function speak(text, rate) {
   await ensureTtsMap();
   if (token !== _fallToken) return;          // 等待映射期间有新朗读，放弃本次
   const files = resolveTtsFiles(t);
+  const fallbackOnline = () => { if (token === _fallToken) speakOnline(t, r); };
   if (files) {
-    playTtsFiles(files, token, () => speakOnline(t, r));
+    playTtsFiles(files, token, fallbackOnline);
     return;
   }
   if (SPEECH_OK) {
     if (!_voice) _voice = pickVoice();
-    speakLocal(t, r, () => speakOnline(t, r));
+    speakLocal(t, r, fallbackOnline);
     return;
   }
   speakOnline(t, r);
