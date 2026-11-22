@@ -38,6 +38,9 @@ const state = {
   yardCache: {},       // "版本id/册目录" -> 语文园地集合
   progress: {},        // "版本id/课id" -> 'learning' | 'done'
   stars: [],           // 收藏的生字（按收藏时间倒序）
+  ttsMap: null,        // 当前册「文本 -> mp3 文件名」映射（站内预生成音频）
+  ttsMapKey: null,     // 映射所属册 key，如 '2-1'
+  _ttsPromise: null,   // 映射加载中的 promise，避免并发重复请求
 };
 
 const $ = (s) => document.querySelector(s);
@@ -207,8 +210,62 @@ if (SPEECH_OK) {
   setTimeout(refresh, 300);
 }
 
-/** 停止全部朗读 */
+// ---------- 站内预生成音频（火山 TTS，所有浏览器通用） ----------
+/** 当前册 key，与 data/audio/tts/<key>/ 目录一致 */
+function ttsBookKey() {
+  return `${state.setup.grade}-${state.setup.term === '上册' ? 1 : 2}`;
+}
+
+/** 按需加载当前册音频映射；该册未预生成时静默返回空表 */
+async function ensureTtsMap() {
+  const k = ttsBookKey();
+  if (state.ttsMap && state.ttsMapKey === k) return state.ttsMap;
+  if (state._ttsPromise && state.ttsMapKey === k) return state._ttsPromise;
+  state.ttsMapKey = k;
+  state._ttsPromise = getJSON(`${DATA}audio/tts/${k}/index.json`)
+    .then(m => { state.ttsMap = m; return m; })
+    .catch(() => { state.ttsMap = {}; return {}; });
+  return state._ttsPromise;
+}
+
+/** 把文本解析成站内 mp3 列表；命中不了返回 null（交给系统语音/在线兜底） */
+function resolveTtsFiles(text) {
+  const m = state.ttsMap;
+  if (!m || !m.files) return null;
+  const base = m.base || `${DATA}audio/tts/${ttsBookKey()}/`;
+  const hit = (s) => m.files[s] ? base + m.files[s] : null;
+  const one = hit(text);
+  if (one) return [one];
+  // 「依次朗读 / 组词连读」由多个词用顿号拼接，逐个查表后顺序播放
+  if (/[、，,;；]/.test(text)) {
+    const parts = text.split(/[、，,;；]+/).map(s => s.trim()).filter(Boolean);
+    const urls = parts.map(hit);
+    if (parts.length > 1 && urls.every(Boolean)) return urls;
+  }
+  return null;
+}
+
+/** 顺序播放若干站内 mp3（每条独立文件，不依赖 seek，真机稳定） */
+function playTtsFiles(urls, token, fallback) {
+  let i = 0;
+  const next = () => {
+    if (token !== _fallToken) return;        // 已被新的朗读/停止作废
+    if (i >= urls.length) { _audio = null; return; }
+    const a = new Audio(urls[i++]);
+    _audio = a;
+    a.onended = next;
+    a.onerror = () => { if (_audio === a) _audio = null; fallback(); };
+    try {
+      const p = a.play();
+      if (p && p.catch) p.catch(() => { if (_audio === a) _audio = null; fallback(); });
+    } catch (e) { if (_audio === a) _audio = null; fallback(); }
+  };
+  next();
+}
+
+/** 停止全部朗读（同时作废正在进行的播放队列与在线兜底） */
 function stopSpeak() {
+  _fallToken++;
   try { if (SPEECH_OK) speechSynthesis.cancel(); } catch (e) {}
   if (_audio) {
     try { _audio.pause(); } catch (e) {}
@@ -271,12 +328,20 @@ function speakLocal(t, r, onFail) {
   } catch (e) { once(); }
 }
 
-/** 朗读文本；优先系统语音，不可用/失败时回退在线音频 */
-function speak(text, rate) {
+/** 朗读文本；站内预生成 mp3 → 系统语音 → 在线音频兜底 */
+async function speak(text, rate) {
   const t = String(text || '').trim();
   if (!t) return;
   const r = rate || 0.85;
-  _fallToken++;   // 作废上一次的兜底
+  stopSpeak();
+  const token = _fallToken;
+  await ensureTtsMap();
+  if (token !== _fallToken) return;          // 等待映射期间有新朗读，放弃本次
+  const files = resolveTtsFiles(t);
+  if (files) {
+    playTtsFiles(files, token, () => speakOnline(t, r));
+    return;
+  }
   if (SPEECH_OK) {
     if (!_voice) _voice = pickVoice();
     speakLocal(t, r, () => speakOnline(t, r));
@@ -495,6 +560,7 @@ async function loadBook() {
   renderCurrentBook();
   renderCatalog();
   renderProgress();
+  ensureTtsMap();   // 预取该册预生成音频映射，不阻塞渲染
 }
 
 function renderCurrentBook() {
