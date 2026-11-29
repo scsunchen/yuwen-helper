@@ -6,7 +6,7 @@
  *   - 首次访问后，全部已加载资源均可离线使用
  * ================================================================== */
 
-const VERSION = 'v2.26.1';
+const VERSION = 'v2.27.0';
 const STATIC_CACHE = `yw-static-${VERSION}`;
 const DATA_CACHE = `yw-data-${VERSION}`;
 
@@ -35,7 +35,8 @@ self.addEventListener('activate', (e) => {
     caches.keys().then((keys) =>
       Promise.all(
         keys
-          .filter((k) => k !== STATIC_CACHE && k !== DATA_CACHE)
+          // 音频缓存 yw-audio-* 由前端自行管理，内容哈希命名，不随版本升级清空
+          .filter((k) => k !== STATIC_CACHE && k !== DATA_CACHE && !k.startsWith('yw-audio-'))
           .map((k) => caches.delete(k))
       )
     ).then(() => self.clients.claim())
@@ -48,6 +49,11 @@ self.addEventListener('fetch', (e) => {
 
   const url = new URL(req.url);
   if (url.origin !== location.origin) return; // 跨域（如 CDN 兜底）交给浏览器
+
+  // mp3 由前端完整下载并自行缓存（audioBlobUrl）。SW 不拦截，避免把缓存的
+  // 200 响应答给带 Range 的媒体请求，或误存 206 片段导致定制 WebView 静默无声。
+  // JSON 映射表仍走下面的 cache-first，离线可用。
+  if (/\.mp3($|\?)/i.test(url.pathname + url.search)) return;
 
   const isData = url.pathname.includes('/data/');
 

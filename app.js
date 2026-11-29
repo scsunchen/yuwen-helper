@@ -210,21 +210,87 @@ if (SPEECH_OK) {
   setTimeout(refresh, 300);
 }
 
-// ---------- 站内预生成音频（火山 TTS，所有浏览器通用） ----------
+// ---------- 站内音频：完整下载 + 持久缓存 ----------
+// 媒体元素 <audio src> 会发 Range 请求、拿到 206 部分响应；部分定制 WebView
+//（学习机）会把 206 片段错误缓存并复用，导致音频数据损坏、「点了没声音」，
+// 清缓存后恢复、下次打开又复现。改为 fetch 拿完整 200 -> blob: 播放，
+// 并存进独立 Cache Storage（不随版本升级清空），既绕开坏缓存也可离线播放。
+const AUDIO_CACHE = 'yw-audio-v1';
+const _audioBlobs = new Map();      // url -> blob: URL（会话内复用）
+
+async function audioBlobUrl(url, force) {
+  if (!force && _audioBlobs.has(url)) return _audioBlobs.get(url);
+  if (!force) {
+    try {
+      const c = await caches.open(AUDIO_CACHE);
+      const hit = await c.match(url);
+      if (hit) {
+        const b = await hit.blob();
+        if (b && b.size > 1000) {
+          const u = URL.createObjectURL(b);
+          _audioBlobs.set(url, u);
+          return u;
+        }
+      }
+    } catch (e) {}
+  }
+  // no-store：不读浏览器 HTTP 缓存里可能损坏的 206 片段，直接取完整文件
+  const res = await fetch(url, { cache: 'no-store' });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  const buf = await res.arrayBuffer();
+  if (buf.byteLength < 1000) throw new Error('音频数据异常');
+  try {
+    const c = await caches.open(AUDIO_CACHE);
+    await c.put(url, new Response(buf, { headers: { 'Content-Type': 'audio/mpeg' } }));
+  } catch (e) {}
+  const u = URL.createObjectURL(new Blob([buf], { type: 'audio/mpeg' }));
+  _audioBlobs.set(url, u);
+  return u;
+}
+
+// 首次用户手势同步解锁音频权限：后续异步 play() 在严格 WebView 上也能出声
+let _audioUnlocked = false;
+function unlockAudio() {
+  if (_audioUnlocked) return;
+  _audioUnlocked = true;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (AC) {
+      const ctx = new AC();
+      if (ctx.state === 'suspended') ctx.resume();
+      window.__ywAC = ctx;
+    }
+  } catch (e) {}
+}
+['pointerdown', 'touchstart', 'mousedown', 'keydown'].forEach(ev =>
+  document.addEventListener(ev, unlockAudio, { capture: true, passive: true })
+);
+
 /** 当前册 key，与 data/audio/tts/<key>/ 目录一致 */
 function ttsBookKey() {
   return `${state.setup.grade}-${state.setup.term === '上册' ? 1 : 2}`;
 }
 
-/** 按需加载当前册音频映射；该册未预生成时静默返回空表 */
-async function ensureTtsMap() {
+/** 按需加载当前册音频映射。失败返回 null 且不缓存空表，下次朗读会自动重试 */
+async function ensureTtsMap(force) {
   const k = ttsBookKey();
-  if (state.ttsMap && state.ttsMapKey === k) return state.ttsMap;
-  if (state._ttsPromise && state.ttsMapKey === k) return state._ttsPromise;
+  if (!force && state.ttsMap && state.ttsMapKey === k && state.ttsMap.files && Object.keys(state.ttsMap.files).length) return state.ttsMap;
+  if (!force && state._ttsPromise && state.ttsMapKey === k) return state._ttsPromise;
   state.ttsMapKey = k;
+  state.ttsMap = null;
   state._ttsPromise = getJSON(`${DATA}audio/tts/${k}/index.json`)
-    .then(m => { state.ttsMap = m; return m; })
-    .catch(() => { state.ttsMap = {}; return {}; });
+    .then(m => {
+      if (!m || !m.files || !Object.keys(m.files).length) throw new Error('映射表为空');
+      state.ttsMap = m;
+      return m;
+    })
+    .catch(() => {
+      // 关键：不要把 {} 当成成功结果缓存。否则一次网络抖动/SW 更新失败，
+      // 会让整个会话走「系统语音 + 在线兜底」，在学习机域名白名单下静默无声。
+      state.ttsMap = null;
+      state._ttsPromise = null;
+      return null;
+    });
   return state._ttsPromise;
 }
 
@@ -245,28 +311,52 @@ function resolveTtsFiles(text) {
   return null;
 }
 
-/** 顺序播放若干站内 mp3（每条独立文件，不依赖 seek，真机稳定） */
+/** 顺序播放若干站内 mp3：优先本地完整音频(blob)，失败回退直连，再回退在线 */
 function playTtsFiles(urls, token, fallback) {
   let i = 0;
-  const next = () => {
-    if (token !== _fallToken) return;        // 已被新的朗读/停止作废
-    if (i >= urls.length) { _audio = null; return; }
-    const a = new Audio(urls[i++]);
-    _audio = a;
-    // 只有「本次朗读仍有效、且失败的是当前这条」才回退在线。
-    // 被新朗读打断时 pause 会让 play() 的 Promise reject，此时不能误触发兜底，
-    // 否则兜底里的 stopSpeak 会反过来打断新的朗读，形成连锁失败。
+  const launch = (url, src, viaBlob) => {
+    if (token !== _fallToken) return;
+    let a = null, retried = false;
     const fail = () => {
+      // 只有「本次朗读仍有效、且失败的是当前这条」才回退，
+      // 避免连点时被暂停的上一条误触发兜底、反过来打断新的朗读。
       if (token !== _fallToken || _audio !== a) return;
+      if (!retried && viaBlob) {
+        retried = true;
+        try {
+          const a2 = new Audio(url);
+          _audio = a2;
+          a2.onended = next;
+          a2.onerror = () => { if (token === _fallToken && _audio === a2) { _audio = null; fallback(); } };
+          const p2 = a2.play();
+          if (p2 && p2.catch) p2.catch(() => { if (token === _fallToken && _audio === a2) { _audio = null; fallback(); } });
+          return;
+        } catch (e) {}
+      }
       _audio = null;
       fallback();
     };
+    a = new Audio(src);
+    _audio = a;
     a.onended = next;
     a.onerror = fail;
     try {
       const p = a.play();
       if (p && p.catch) p.catch(fail);
     } catch (e) { fail(); }
+  };
+  const start = async (url) => {
+    // 会话内已缓存 -> 同步 play()，完整保留用户手势
+    const hit = _audioBlobs.get(url);
+    if (hit) { launch(url, hit, true); return; }
+    let src = url, viaBlob = false;
+    try { src = await audioBlobUrl(url); viaBlob = true; } catch (e) {}
+    launch(url, src, viaBlob);
+  };
+  const next = () => {
+    if (token !== _fallToken) return;
+    if (i >= urls.length) { _audio = null; return; }
+    start(urls[i++]);
   };
   next();
 }
@@ -290,7 +380,7 @@ function speakOnline(text, rate) {
   const tryNext = () => {
     if (token !== _fallToken) return;          // 已被新的朗读作废
     if (idx >= urls.length) {
-      toast('朗读加载失败，请检查网络后重试');
+      toast('朗读失败：站内音频与在线朗读均不可用，请检查网络或点设置页「强制刷新数据」');
       return;
     }
     const a = new Audio(urls[idx++]);
@@ -337,26 +427,33 @@ function speakLocal(t, r, onFail) {
 }
 
 /** 朗读文本；站内预生成 mp3 → 系统语音 → 在线音频兜底 */
-async function speak(text, rate) {
+function speak(text, rate) {
   const t = String(text || '').trim();
   if (!t) return;
   const r = rate || 0.85;
+  unlockAudio();
   stopSpeak();
   const token = _fallToken;
-  await ensureTtsMap();
-  if (token !== _fallToken) return;          // 等待映射期间有新朗读，放弃本次
-  const files = resolveTtsFiles(t);
   const fallbackOnline = () => { if (token === _fallToken) speakOnline(t, r); };
-  if (files) {
-    playTtsFiles(files, token, fallbackOnline);
-    return;
-  }
-  if (SPEECH_OK) {
-    if (!_voice) _voice = pickVoice();
-    speakLocal(t, r, fallbackOnline);
-    return;
-  }
-  speakOnline(t, r);
+  const start = () => {
+    if (token !== _fallToken) return;
+    const files = resolveTtsFiles(t);
+    if (files) { playTtsFiles(files, token, fallbackOnline); return; }
+    if (SPEECH_OK) {
+      if (!_voice) _voice = pickVoice();
+      speakLocal(t, r, fallbackOnline);
+      return;
+    }
+    speakOnline(t, r);
+  };
+  const m = state.ttsMap;
+  // 映射表已就绪：同步发起播放，不 await，完整保留用户手势（严格 WebView 关键）
+  if (m && m.files && Object.keys(m.files).length) { start(); return; }
+  // 未就绪 / 上次加载失败：强制重取一次再播（失败不再污染整个会话）
+  ensureTtsMap(true).then(() => {
+    if (token !== _fallToken) return;
+    start();
+  });
 }
 
 /** 带喇叭图标的朗读按钮 HTML */
@@ -569,7 +666,8 @@ async function loadBook() {
   renderCurrentBook();
   renderCatalog();
   renderProgress();
-  ensureTtsMap();   // 预取该册预生成音频映射，不阻塞渲染
+  // 预取该册音频映射，不阻塞渲染；失败则稍后自动补一次
+  ensureTtsMap().then(m => { if (!m) setTimeout(() => ensureTtsMap(true), 1200); });
 }
 
 function renderCurrentBook() {
@@ -1208,57 +1306,6 @@ function playLessonLine(i) {
   if (p && p.catch) p.catch(() => toast('请先点击页面任意处再试'));
   highlightLineAt(g.s + 0.01);
   return true;
-}
-
-/** 统一的课文音频元素：「听课文」与逐句朗读共用同一条 mp3，音色一致且不会同时出声 */
-function ensureLessonAudio(src) {
-  let abs = src;
-  try { abs = new URL(src, location.href).href; } catch (e) {}
-  const cur = state._audio2;
-  if (cur && cur.src === abs) return cur;
-  stopAllAudio();
-  const a = new Audio(src);
-  a.preload = 'auto';
-  state._audio2 = a;
-  a.addEventListener('timeupdate', () => {
-    // 按行播放：到该行末尾自动停
-    if (state._range && a.currentTime >= state._range.e - 0.04) {
-      state._range = null;
-      try { a.pause(); } catch (e) {}
-    }
-    highlightLineAt(a.currentTime);
-  });
-  a.addEventListener('ended', () => highlightLineAt(-1));
-  return a;
-}
-
-/** 高亮正在朗读的那一行（idx<0 表示清除） */
-function setPlayingLine(idx) {
-  document.querySelectorAll('.poem p.playing').forEach(el => {
-    if (parseInt(el.dataset.line, 10) !== idx) el.classList.remove('playing');
-  });
-  if (idx >= 0) {
-    const el = document.querySelector(`.poem p[data-line="${idx}"]`);
-    if (el && !el.classList.contains('playing')) {
-      el.classList.add('playing');
-      el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-    }
-  }
-}
-
-/** 按播放进度高亮对应行（t<0 表示清除） */
-function highlightLineAt(t) {
-  const L = state.lesson;
-  const tl = L && L.audioTimeline;
-  if (!tl) return;
-  let idx = -1;
-  if (t >= 0) {
-    for (let i = 0; i < tl.length; i++) {
-      const g = tl[i];
-      if (g && t >= g.s - 0.02 && t < g.e) { idx = i; break; }
-    }
-  }
-  setPlayingLine(idx);
 }
 
 /** 课文音频播放：同一按钮在播放/暂停之间切换 */
