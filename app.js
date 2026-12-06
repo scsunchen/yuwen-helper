@@ -210,6 +210,64 @@ if (SPEECH_OK) {
   setTimeout(refresh, 300);
 }
 
+// ---------- 站内音频文件名：文本 MD5 前 12 位 ----------
+// 与生成脚本 gen_char_tts.py 完全一致（UTF-8 编码后取 md5 hex 前 12 位）。
+// 这样前端无需下载映射表即可定位音频，弱网/离线/映射表损坏都不影响朗读。
+function md5Hex(str) {
+  try {
+    const bytes = new TextEncoder().encode(str);
+    const len = bytes.length, bitLen = len * 8;
+    const total = ((len + 9 + 63) >> 6) << 6;
+    const buf = new Uint8Array(total); buf.set(bytes); buf[len] = 0x80;
+    const dv = new DataView(buf.buffer);
+    dv.setUint32(total - 8, bitLen >>> 0, true);
+    dv.setUint32(total - 4, Math.floor(bitLen / 0x100000000), true);
+    let a0=0x67452301,b0=0xefcdab89,c0=0x98badcfe,d0=0x10325476;
+    const S=[7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,
+             5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,
+             4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,
+             6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21];
+    const K=new Uint32Array([
+      0xd76aa478,0xe8c7b756,0x242070db,0xc1bdceee,0xf57c0faf,0x4787c62a,0xa8304613,0xfd469501,
+      0x698098d8,0x8b44f7af,0xffff5bb1,0x895cd7be,0x6b901122,0xfd987193,0xa679438e,0x49b40821,
+      0xf61e2562,0xc040b340,0x265e5a51,0xe9b6c7aa,0xd62f105d,0x02441453,0xd8a1e681,0xe7d3fbc8,
+      0x21e1cde6,0xc33707d6,0xf4d50d87,0x455a14ed,0xa9e3e905,0xfcefa3f8,0x676f02d9,0x8d2a4c8a,
+      0xfffa3942,0x8771f681,0x6d9d6122,0xfde5380c,0xa4beea44,0x4bdecfa9,0xf6bb4b60,0xbebfbc70,
+      0x289b7ec6,0xeaa127fa,0xd4ef3085,0x04881d05,0xd9d4d039,0xe6db99e5,0x1fa27cf8,0xc4ac5665,
+      0xf4292244,0x432aff97,0xab9423a7,0xfc93a039,0x655b59c3,0x8f0ccc92,0xffeff47d,0x85845dd1,
+      0x6fa87e4f,0xfe2ce6e0,0xa3014314,0x4e0811a1,0xf7537e82,0xbd3af235,0x2ad7d2bb,0xeb86d391]);
+    const M=new Uint32Array(16);
+    for (let off=0; off<total; off+=64) {
+      for (let j=0;j<16;j++) M[j]=dv.getUint32(off+j*4,true);
+      let A=a0,B=b0,C=c0,D=d0;
+      for (let i=0;i<64;i++) {
+        let F,g;
+        if (i<16)      { F=(B&C)|(~B&D); g=i; }
+        else if (i<32) { F=(D&B)|(~D&C); g=(5*i+1)%16; }
+        else if (i<48) { F=B^C^D;        g=(3*i+5)%16; }
+        else           { F=C^(B|~D);    g=(7*i)%16; }
+        F=(F+A+K[i]+M[g])>>>0; A=D; D=C; C=B;
+        B=(B+((F<<S[i])|(F>>>(32-S[i]))))>>>0;
+      }
+      a0=(a0+A)>>>0; b0=(b0+B)>>>0; c0=(c0+C)>>>0; d0=(d0+D)>>>0;
+    }
+    const hx=(n)=>{let x='';for(let i=0;i<4;i++)x+=((n>>>(i*8))&0xff).toString(16).padStart(2,'0');return x;};
+    return hx(a0)+hx(b0)+hx(c0)+hx(d0);
+  } catch (e) { return ''; }
+}
+/** 某文本对应的站内音频 URL（无音频册返回 null） */
+function ttsUrlFor(text) {
+  if (!hasBookAudio()) return null;
+  const h = md5Hex(text);
+  if (!h) return null;
+  return `${DATA}audio/tts/${ttsBookKey()}/${h.slice(0, 12)}.mp3`;
+}
+/** 当前册是否已预生成站内音频（只读课程表，无网络） */
+function hasBookAudio() {
+  // 预生成音频目前覆盖二年级上册；其余册返回 false，走原来的在线兜底。
+  return state.setup && state.setup.grade === 2 && state.setup.term === '上册';
+}
+
 // ---------- 站内音频：完整下载 + 持久缓存 ----------
 // 媒体元素 <audio src> 会发 Range 请求、拿到 206 部分响应；部分定制 WebView
 //（学习机）会把 206 片段错误缓存并复用，导致音频数据损坏、「点了没声音」，
@@ -296,19 +354,17 @@ async function ensureTtsMap(force) {
 
 /** 把文本解析成站内 mp3 列表；命中不了返回 null（交给系统语音/在线兜底） */
 function resolveTtsFiles(text) {
-  const m = state.ttsMap;
-  if (!m || !m.files) return null;
-  const base = m.base || `${DATA}audio/tts/${ttsBookKey()}/`;
-  const hit = (s) => m.files[s] ? base + m.files[s] : null;
-  const one = hit(text);
-  if (one) return [one];
-  // 「依次朗读 / 组词连读」由多个词用顿号拼接，逐个查表后顺序播放
+  if (!hasBookAudio()) return null;
+  // 「依次朗读 / 组词连读」由多个词用顿号拼接，逐个算路径后顺序播放
   if (/[、，,;；]/.test(text)) {
     const parts = text.split(/[、，,;；]+/).map(s => s.trim()).filter(Boolean);
-    const urls = parts.map(hit);
-    if (parts.length > 1 && urls.every(Boolean)) return urls;
+    if (parts.length > 1) {
+      const urls = parts.map(ttsUrlFor);
+      return urls.every(Boolean) ? urls : null;
+    }
   }
-  return null;
+  const u = ttsUrlFor(text);
+  return u ? [u] : null;
 }
 
 /** 顺序播放若干站内 mp3：优先本地完整音频(blob)，失败回退直连，再回退在线 */
@@ -446,14 +502,9 @@ function speak(text, rate) {
     }
     speakOnline(t, r);
   };
-  const m = state.ttsMap;
-  // 映射表已就绪：同步发起播放，不 await，完整保留用户手势（严格 WebView 关键）
-  if (m && m.files && Object.keys(m.files).length) { start(); return; }
-  // 未就绪 / 上次加载失败：强制重取一次再播（失败不再污染整个会话）
-  ensureTtsMap(true).then(() => {
-    if (token !== _fallToken) return;
-    start();
-  });
+  // 站内音频路径完全由文本 MD5 推导，零前置请求：
+  // 无论映射表是否加载成功，点击即刻同步发起播放（严格 WebView 保留用户手势）。
+  start();
 }
 
 /** 带喇叭图标的朗读按钮 HTML */
@@ -666,8 +717,8 @@ async function loadBook() {
   renderCurrentBook();
   renderCatalog();
   renderProgress();
-  // 预取该册音频映射，不阻塞渲染；失败则稍后自动补一次
-  ensureTtsMap().then(m => { if (!m) setTimeout(() => ensureTtsMap(true), 1200); });
+  // 站内音频已改为前端 MD5 自算路径（见 ttsUrlFor），无需预取映射表。
+  // 保留 ensureTtsMap 仅供其他潜在用途；其成败不再影响朗读链路。
 }
 
 function renderCurrentBook() {
@@ -1443,6 +1494,34 @@ function currentStrokeMap() {
   return state.strokePool || {};
 }
 
+/** 后台静默预取本课字词音频：下载后进入 Cache Storage，点开即响。
+ *  并发受限、失败静默、不阻塞渲染；只取本课用到的字词，不下载整册。 */
+function prefetchLessonAudio(L, tab) {
+  if (!hasBookAudio() || !L) return;
+  let texts = [];
+  if (tab === 'words') {
+    texts = [...(L.wordsOne || []), ...(L.wordsTwo || [])];
+  } else {
+    const chars = tab === 'one' ? (L.classOne || [])
+                : tab === 'two' ? (L.classTwo || [])
+                : [...(L.classOne || []), ...(L.classTwo || [])];
+    chars.forEach(c => { texts.push(c); (wordsOf(c) || []).forEach(w => texts.push(w)); });
+  }
+  const urls = [...new Set(texts.map(ttsUrlFor).filter(Boolean))];
+  if (!urls.length) return;
+  let i = 0;
+  const run = async () => {
+    while (i < urls.length) {
+      const u = urls[i++];
+      try { await audioBlobUrl(u); } catch (e) { /* 无此音频则跳过 */ }
+      // 让出主线程，避免抢占笔顺动画/渲染
+      await new Promise(r => setTimeout(r, 0));
+    }
+  };
+  // 低优先级启动：先让页面渲染与笔顺加载完成
+  setTimeout(run, 300);
+}
+
 async function renderCharsPage() {
   const L = state.lesson;
   if (!L) return;
@@ -1453,7 +1532,7 @@ async function renderCharsPage() {
   // 立刻渲染标签，避免等待期间空白
   renderCharTabs();
 
-  if (state.charTab === 'words') { renderWords(L); return; }
+  if (state.charTab === 'words') { renderWords(L); prefetchLessonAudio(L, 'words'); return; }
 
   const chars = state.charTab === 'one' ? (L.classOne || []) : (L.classTwo || []);
   if (!chars.length) {
@@ -1471,6 +1550,7 @@ async function renderCharsPage() {
     <div class="char-grid">${renderCharCards(chars)}</div>`;
 
   bindCharCards();
+  prefetchLessonAudio(L, state.charTab);
 
   // 后台加载笔顺分片
   try {
@@ -1564,6 +1644,7 @@ function renderCharTabs() {
     ${playBtn}`;
   $$('#charTabs .tab').forEach(t => t.addEventListener('click', () => {
     state.charTab = t.dataset.tab;
+    if (state.lesson) prefetchLessonAudio(state.lesson, state.charTab);
     renderCharsPage();
   }));
 }
